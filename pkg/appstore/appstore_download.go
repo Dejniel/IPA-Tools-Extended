@@ -293,6 +293,7 @@ type downloadItemResult struct {
 }
 
 type downloadResult struct {
+	Keybag          []byte                 `plist:"keybag,omitempty"`
 	FailureType     string                 `plist:"failureType,omitempty"`
 	CustomerMessage string                 `plist:"customerMessage,omitempty"`
 	Dialog          map[string]interface{} `plist:"dialog,omitempty"`

@@ -1,6 +1,7 @@
 package appstore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	gohttp "net/http"
@@ -72,6 +73,10 @@ func (t *appstore) bag(guid string) (BagOutput, error) {
 
 // Service endpoint discovery does not require the authentication-specific SAP configuration.
 func (t *appstore) fetchURLBag(guid string) (urlBag, error) {
+	return t.fetchURLBagContext(nil, guid)
+}
+
+func (t *appstore) fetchURLBagContext(ctx context.Context, guid string) (urlBag, error) {
 	if t.authBackend != nil {
 		t.bagMu.Lock()
 		cached, ok := t.cachedBags[guid]
@@ -82,7 +87,9 @@ func (t *appstore) fetchURLBag(guid string) (urlBag, error) {
 		}
 	}
 
-	res, err := t.bagClient.Send(t.bagRequest(guid))
+	request := t.bagRequest(guid)
+	request.Context = ctx
+	res, err := t.bagClient.Send(request)
 	if err != nil {
 		return urlBag{}, fmt.Errorf("failed to send http request: %w", err)
 	}

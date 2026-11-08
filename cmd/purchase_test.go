@@ -124,6 +124,7 @@ var _ = Describe("Purchase command", func() {
 })
 
 type fakePurchaseAppStore struct {
+	appstore.AppStore
 	account          appstore.Account
 	accountInfoCalls int
 	accountInfoError error
