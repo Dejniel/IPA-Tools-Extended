@@ -22,7 +22,7 @@ func (t *appstore) Revoke() error {
 	}
 
 	t.resetStoreAMDSessionLocked()
-	t.anisetteState = nil
+	t.storeAMDState = nil
 	t.kbsyncCache = kbsyncCacheEntry{}
 
 	cacheErr := t.keychain.Remove(kbsyncCacheKey)

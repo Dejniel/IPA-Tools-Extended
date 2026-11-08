@@ -69,7 +69,9 @@ type appstore struct {
 	authHTTP               *gohttp.Client
 	authStateMu            sync.Mutex
 	stateDirectory         string
-	anisetteState          []byte
+	storeAMDState          []byte
+	amdProvisioner         storeAMDProvisioner
+	amdHeaderGenerator     storeAMDHeaderGenerator
 	authenticationHeaders  gohttp.Header
 	amdSession             amdSession
 	amdWarmup              *amdWarmupState
@@ -129,6 +131,7 @@ func NewAppStore(args Args) AppStore {
 		os:                  args.OperatingSystem,
 		authBackend:         backend,
 		authHTTP:            authHTTP,
+		amdProvisioner:      storeauth.ProvisionStoreAMD,
 	}
 }
 

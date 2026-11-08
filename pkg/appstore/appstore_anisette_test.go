@@ -46,7 +46,7 @@ var _ = Describe("Shared Store AMD state", func() {
 
 	It("reports a keyring read failure instead of suggesting a new login", func() {
 		failure := errors.New("keyring unavailable")
-		chain.EXPECT().Get(anisetteKeychainKey).Return(nil, failure).AnyTimes()
+		chain.EXPECT().Get(storeAMDKeychainKey).Return(nil, failure).AnyTimes()
 
 		_, err := client.ListVersions(ListVersionsInput{App: App{ID: 1}})
 		Expect(err).To(MatchError(failure))
@@ -54,8 +54,8 @@ var _ = Describe("Shared Store AMD state", func() {
 
 	It("retries a failed prewarm read before generating a proof", func() {
 		gomock.InOrder(
-			chain.EXPECT().Get(anisetteKeychainKey).Return(nil, errors.New("keyring busy")),
-			chain.EXPECT().Get(anisetteKeychainKey).Return([]byte("invalid state"), nil),
+			chain.EXPECT().Get(storeAMDKeychainKey).Return(nil, errors.New("keyring busy")),
+			chain.EXPECT().Get(storeAMDKeychainKey).Return([]byte("invalid state"), nil),
 		)
 
 		_, err := client.GetVersionMetadata(GetVersionMetadataInput{App: App{ID: 1}, VersionID: "2"})
@@ -64,8 +64,8 @@ var _ = Describe("Shared Store AMD state", func() {
 
 	It("discards a warmup when another client removes the saved state", func() {
 		gomock.InOrder(
-			chain.EXPECT().Get(anisetteKeychainKey).Return([]byte("invalid state"), nil),
-			chain.EXPECT().Get(anisetteKeychainKey).Return(nil, keyring.ErrKeyNotFound),
+			chain.EXPECT().Get(storeAMDKeychainKey).Return([]byte("invalid state"), nil),
+			chain.EXPECT().Get(storeAMDKeychainKey).Return(nil, keyring.ErrKeyNotFound),
 		)
 		client.prewarmStoreAMD(context.Background())
 
@@ -75,8 +75,8 @@ var _ = Describe("Shared Store AMD state", func() {
 
 	It("does not overwrite unreadable state during login", func() {
 		failure := errors.New("keyring unavailable")
-		client.anisetteState = []byte("previous")
-		chain.EXPECT().Get(anisetteKeychainKey).Return(nil, failure)
+		client.storeAMDState = []byte("previous")
+		chain.EXPECT().Get(storeAMDKeychainKey).Return(nil, failure)
 
 		_, err := client.Login(LoginInput{})
 		Expect(err).To(MatchError(failure))
@@ -100,21 +100,21 @@ var _ = Describe("Shared Store AMD state", func() {
 		other := NewAppStore(Args{Keychain: chain, StateDirectory: client.stateDirectory}).(*appstore)
 		stale := &testAMDSession{}
 		other.amdSession = stale
-		other.anisetteState = []byte("previous")
+		other.storeAMDState = []byte("previous")
 		client.amdSession = &testAMDSession{}
-		client.anisetteState = []byte("previous")
+		client.storeAMDState = []byte("previous")
 		hardwareID := make([]byte, 6)
 
 		gomock.InOrder(
-			chain.EXPECT().Get(anisetteKeychainKey).Return([]byte("previous"), nil),
-			chain.EXPECT().Set(anisetteKeychainKey, []byte("next")).Do(func(string, []byte) {
+			chain.EXPECT().Get(storeAMDKeychainKey).Return([]byte("previous"), nil),
+			chain.EXPECT().Set(storeAMDKeychainKey, []byte("next")).Do(func(string, []byte) {
 				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 				defer cancel()
 
 				_, err := other.storeAMDProof(ctx, endpoint, hardwareID)
 				Expect(err).To(MatchError(context.DeadlineExceeded))
 			}),
-			chain.EXPECT().Get(anisetteKeychainKey).Return([]byte("next"), nil),
+			chain.EXPECT().Get(storeAMDKeychainKey).Return([]byte("next"), nil),
 		)
 
 		_, err := client.storeAMDProof(context.Background(), endpoint, hardwareID)
@@ -132,9 +132,9 @@ var _ = Describe("Shared Store AMD state", func() {
 		failure := errors.New("keyring write failed")
 		session := &testAMDSession{}
 		client.amdSession = session
-		client.anisetteState = []byte("previous")
-		chain.EXPECT().Get(anisetteKeychainKey).Return([]byte("previous"), nil)
-		chain.EXPECT().Set(anisetteKeychainKey, []byte("next")).Return(failure)
+		client.storeAMDState = []byte("previous")
+		chain.EXPECT().Get(storeAMDKeychainKey).Return([]byte("previous"), nil)
+		chain.EXPECT().Set(storeAMDKeychainKey, []byte("next")).Return(failure)
 
 		_, err := client.storeAMDProof(context.Background(), endpoint, make([]byte, 6))
 		Expect(err).To(MatchError(failure))
@@ -144,8 +144,8 @@ var _ = Describe("Shared Store AMD state", func() {
 
 	It("does not rewrite unchanged provisioning data", func() {
 		client.amdSession = &testAMDSession{}
-		client.anisetteState = []byte("next")
-		chain.EXPECT().Get(anisetteKeychainKey).Return([]byte("next"), nil)
+		client.storeAMDState = []byte("next")
+		chain.EXPECT().Get(storeAMDKeychainKey).Return([]byte("next"), nil)
 
 		proof, err := client.storeAMDProof(context.Background(), endpoint, make([]byte, 6))
 		Expect(err).NotTo(HaveOccurred())

@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	gohttp "net/http"
 	"net/url"
 	"strings"
 
 	"github.com/byteness/keyring"
 	"github.com/majd/ipatool/v2/internal/storeauth"
+	"github.com/majd/ipatool/v2/pkg/keychain"
 )
+
+type storeAMDProvisioner func(context.Context, *gohttp.Client, []byte, []byte) ([]byte, error)
+type storeAMDHeaderGenerator func(context.Context, []byte, string, []byte) (map[string]string, []byte, error)
 
 type amdSession interface {
 	Headers(endpoint string, hardwareID []byte) (map[string]string, []byte, error)
@@ -26,21 +31,21 @@ type amdWarmupState struct {
 
 // A warmup or cached session may have been started before another process
 // advanced the persisted state. Only reuse it for the same snapshot.
-func (t *appstore) loadAnisetteStateLocked() error {
+func (t *appstore) loadStoreAMDState() error {
 	if t.keychain == nil {
 		return errors.New("keychain is not configured")
 	}
 
-	state, err := t.keychain.Get(anisetteKeychainKey)
-	if errors.Is(err, keyring.ErrKeyNotFound) || errors.Is(err, fs.ErrNotExist) {
+	state, err := t.keychain.Get(storeAMDKeychainKey)
+	if errors.Is(err, keychain.ErrNotFound) || errors.Is(err, keyring.ErrKeyNotFound) || errors.Is(err, fs.ErrNotExist) {
 		state = nil
 	} else if err != nil {
 		return fmt.Errorf("load Apple authentication state: %w", err)
 	}
 
-	if !bytes.Equal(state, t.anisetteState) {
+	if !bytes.Equal(state, t.storeAMDState) {
 		t.resetStoreAMDSessionLocked()
-		t.anisetteState = state
+		t.storeAMDState = state
 	}
 
 	return nil
@@ -49,7 +54,7 @@ func (t *appstore) loadAnisetteStateLocked() error {
 // prewarmStoreAMD asynchronously loads Store AMD assets and boots the emulated
 // ADI and AppleMediaServices runtimes so they overlap with network lookups.
 func (t *appstore) prewarmStoreAMD(ctx context.Context) {
-	if t.authBackend == nil || t.keychain == nil {
+	if t.authBackend == nil || t.keychain == nil || t.amdHeaderGenerator != nil {
 		return
 	}
 
@@ -72,11 +77,11 @@ func (t *appstore) prewarmStoreAMD(ctx context.Context) {
 		return
 	}
 
-	if t.loadAnisetteStateLocked() != nil || len(t.anisetteState) == 0 {
+	if t.loadStoreAMDState() != nil || len(t.storeAMDState) == 0 {
 		return
 	}
 
-	stateCopy := bytes.Clone(t.anisetteState)
+	stateCopy := bytes.Clone(t.storeAMDState)
 	warmup := &amdWarmupState{done: make(chan struct{})}
 	t.amdWarmup = warmup
 
@@ -129,10 +134,14 @@ func (t *appstore) storeAMDProof(ctx context.Context, endpoint string, hardwareI
 	}
 	defer unlock()
 
-	if err := t.loadAnisetteStateLocked(); err != nil {
+	if err := t.loadStoreAMDState(); err != nil {
 		return nil, err
 	}
 
+	return t.refreshStoreAMDProof(ctx, endpoint, hardwareID)
+}
+
+func (t *appstore) refreshStoreAMDProof(ctx context.Context, endpoint string, hardwareID []byte) (map[string]string, error) {
 	if t.amdSession == nil && t.amdWarmup != nil {
 		warmup := t.amdWarmup
 		t.amdWarmup = nil
@@ -158,9 +167,15 @@ func (t *appstore) storeAMDProof(ctx context.Context, endpoint string, hardwareI
 	var (
 		proof map[string]string
 		state []byte
+		err   error
 	)
 
-	if t.amdSession != nil {
+	if t.amdHeaderGenerator != nil {
+		proof, state, err = t.amdHeaderGenerator(ctx, t.storeAMDState, endpoint, hardwareID)
+		if err != nil {
+			return nil, fmt.Errorf("generate Store AMD proof: %w", err)
+		}
+	} else if t.amdSession != nil {
 		proof, state, err = t.amdSession.Headers(endpoint, hardwareID)
 		if err != nil {
 			_ = t.amdSession.Close()
@@ -169,7 +184,7 @@ func (t *appstore) storeAMDProof(ctx context.Context, endpoint string, hardwareI
 	}
 
 	if proof == nil {
-		session, openErr := storeauth.OpenStoreAMDSession(ctx, t.anisetteState)
+		session, openErr := storeauth.OpenStoreAMDSession(ctx, t.storeAMDState)
 		if openErr != nil {
 			return nil, fmt.Errorf("generate Store AMD proof: %w", openErr)
 		}
@@ -184,17 +199,16 @@ func (t *appstore) storeAMDProof(ctx context.Context, endpoint string, hardwareI
 		t.amdSession = session
 	}
 
-	if bytes.Equal(state, t.anisetteState) {
+	if bytes.Equal(state, t.storeAMDState) {
 		return proof, nil
 	}
 
-	if err = t.keychain.Set(anisetteKeychainKey, state); err != nil {
+	if err = t.keychain.Set(storeAMDKeychainKey, state); err != nil {
 		t.resetStoreAMDSessionLocked()
-
 		return nil, fmt.Errorf("save Store AMD state: %w", err)
 	}
 
-	t.anisetteState = state
+	t.storeAMDState = state
 
 	return proof, nil
 }
