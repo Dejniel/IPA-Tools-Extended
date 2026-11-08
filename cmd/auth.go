@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/majd/ipatool/v2/pkg/appstore"
 	"github.com/spf13/cobra"
@@ -64,8 +65,9 @@ func loginCmd() *cobra.Command {
 
 			dependencies.Logger.Log().Msg("preparing authentication; the first login may take a few minutes")
 
-			authCodeRequested := false
+			authCodeRequested := authCode != ""
 			authCodeAttempts := 0
+			var prompts *appstore.TwoFactorPrompts
 
 			if authCode != "" {
 				authCodeAttempts = 1
@@ -78,9 +80,10 @@ func loginCmd() *cobra.Command {
 					Msg("logging in")
 
 				output, err := dependencies.AppStore.Login(appstore.LoginInput{
-					Email:    email,
-					Password: password,
-					AuthCode: authCode,
+					Email:     email,
+					Password:  password,
+					AuthCode:  authCode,
+					TwoFactor: prompts,
 				})
 				if err == nil {
 					dependencies.Logger.Log().
@@ -95,7 +98,11 @@ func loginCmd() *cobra.Command {
 				if errors.Is(err, appstore.ErrAuthCodeRequired) && !interactive {
 					dependencies.Logger.Log().Msg("2FA code is required; run the command again and supply a code using the `--auth-code` flag")
 
-					return nil
+					return err
+				}
+
+				if prompts != nil {
+					return err
 				}
 
 				prompt, ok := nextAuthCodePrompt(err, interactive, authCodeRequested, authCodeAttempts)
@@ -103,8 +110,20 @@ func loginCmd() *cobra.Command {
 					return err
 				}
 
-				if errors.Is(err, appstore.ErrAuthCodeRequired) {
+				if errors.Is(err, appstore.ErrAuthCodeRequired) && !authCodeRequested {
+					choice, choiceErr := selectNumber(os.Stdin, os.Stderr, "Apple requires two-factor authentication:", []string{
+						"Enter the code Apple already sent",
+						"Choose a different number or SMS / phone call (GrandSlam)",
+					})
+					if choiceErr != nil {
+						return choiceErr
+					}
 					authCodeRequested = true
+					if choice == 1 {
+						prompts = deliveryPrompts()
+						dependencies.Logger.Log().Msg("preparing selectable 2FA; existing App Store session is retained until login succeeds")
+						continue
+					}
 				}
 
 				authCodeAttempts++
