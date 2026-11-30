@@ -115,6 +115,7 @@ func (t *appstore) purchaseRequest(acc Account, app App, storeFront, guid string
 		Method:         http.MethodPOST,
 		ResponseFormat: http.ResponseFormatXML,
 		Headers: map[string]string{
+			"User-Agent":          storeAuthenticationUserAgent,
 			"Content-Type":        "application/x-apple-plist",
 			"iCloud-DSID":         acc.DirectoryServicesID,
 			"X-Dsid":              acc.DirectoryServicesID,

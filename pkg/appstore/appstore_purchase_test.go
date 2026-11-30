@@ -39,6 +39,11 @@ var _ = Describe("AppStore (Purchase)", func() {
 		ctrl.Finish()
 	})
 
+	It("uses the authentication user agent for purchases", func() {
+		request := as.purchaseRequest(Account{}, App{ID: 1234}, "143441", "001122334455", PricingParameterAppStore)
+		Expect(request.Headers["User-Agent"]).To(Equal(storeAuthenticationUserAgent))
+	})
+
 	When("fails to read MAC address", func() {
 		BeforeEach(func() {
 			mockMachine.EXPECT().
