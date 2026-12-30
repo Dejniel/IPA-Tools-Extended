@@ -87,8 +87,8 @@ func TestEnrollmentCommandRejectsInvalidArgumentsBeforeAccountAccess(t *testing.
 }
 
 func TestInvalidEnrollmentDoesNotInitializeProfileEvenInExecute(t *testing.T) {
-	previous, previousArgs, previousOverride := dependencies, os.Args, stateDirectoryOverride
-	t.Cleanup(func() { dependencies = previous; os.Args = previousArgs; stateDirectoryOverride = previousOverride })
+	previous, previousArgs := dependencies, os.Args
+	t.Cleanup(func() { dependencies = previous; os.Args = previousArgs })
 	dependencies = Dependencies{}
 	profile := filepath.Join(t.TempDir(), "unused-profile")
 	os.Args = []string{"ipatool", "--state-directory", profile, "enroll", "--app-id", "42", "--external-version-id", "0"}

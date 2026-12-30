@@ -7,12 +7,12 @@ import (
 	"github.com/majd/ipatool/v2/pkg/keychain"
 )
 
-func newKeychain(stateDirectory string, interactive bool) keychain.Keychain {
-	if stateDirectoryOverride != "" {
+func newKeychain(profile sessionProfile, interactive bool, passphrase string) (keychain.Keychain, error) {
+	if profile.explicit {
 		return keychain.New(keychain.Args{
-			Keyring: secretservice.NewProfile(keychainNamespace(stateDirectory)),
+			Keyring: secretservice.NewProfile(profile.namespace()),
 			Label:   "ipatool",
-		})
+		}), nil
 	}
-	return newDefaultKeychain(stateDirectory, interactive)
+	return newDefaultKeychain(profile, interactive, passphrase)
 }

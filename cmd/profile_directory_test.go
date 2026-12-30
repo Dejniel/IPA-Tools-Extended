@@ -18,9 +18,9 @@ func TestExplicitProfileDoesNotInspectOrMigrateLegacyState(t *testing.T) {
 	}
 	profile := filepath.Join(t.TempDir(), "isolated")
 	// A nil OS proves the explicit branch never consults legacy/XDG storage.
-	got, err := resolveStateDirectory(nil, home, profile)
-	if err != nil || got != profile {
-		t.Fatalf("resolve explicit profile: %q, %v", got, err)
+	got, err := resolveProfile(nil, home, profile)
+	if err != nil || got.directory != profile || !got.explicit {
+		t.Fatalf("resolve explicit profile: %+v, %v", got, err)
 	}
 	data, err := os.ReadFile(sentinel)
 	if err != nil || string(data) != "original session" {
@@ -51,7 +51,7 @@ func TestExplicitProfileRejectsUnsafePaths(t *testing.T) {
 	}
 	for _, path := range []string{"relative", file, public, symlink} {
 		t.Run(filepath.Base(path), func(t *testing.T) {
-			if _, err := resolveStateDirectory(nil, "", path); err == nil {
+			if _, err := resolveProfile(nil, "", path); err == nil {
 				t.Fatal("unsafe profile accepted")
 			}
 		})
@@ -63,30 +63,28 @@ func TestExplicitProfileRejectsUnsafePaths(t *testing.T) {
 }
 
 func TestProfileNamespaceUsesCanonicalDirectory(t *testing.T) {
-	previous := stateDirectoryOverride
-	t.Cleanup(func() { stateDirectoryOverride = previous })
-	stateDirectoryOverride = "explicit"
 	base := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(base, alias); err != nil {
 		t.Fatal(err)
 	}
-	a, err := resolveStateDirectory(nil, "", filepath.Join(base, "profile"))
+	a, err := resolveProfile(nil, "", filepath.Join(base, "profile"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := resolveStateDirectory(nil, "", filepath.Join(alias, "profile"))
+	b, err := resolveProfile(nil, "", filepath.Join(alias, "profile"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a != b || keychainNamespace(a) != keychainNamespace(b) {
+	if a != b || a.namespace() != b.namespace() {
 		t.Fatal("parent symlinks created multiple identities for one profile")
 	}
-	if keychainNamespace(a) == keychainNamespace(filepath.Join(base, "another")) {
+	other := sessionProfile{directory: filepath.Join(base, "another"), explicit: true}
+	if a.namespace() == other.namespace() {
 		t.Fatal("separate profiles share keychain entries")
 	}
-	stateDirectoryOverride = ""
-	if keychainNamespace(a) != KeychainServiceName {
+	defaultProfile := sessionProfile{directory: a.directory}
+	if defaultProfile.namespace() != KeychainServiceName {
 		t.Fatal("default storage namespace changed")
 	}
 }

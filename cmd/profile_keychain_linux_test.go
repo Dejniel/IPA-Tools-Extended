@@ -3,12 +3,13 @@ package cmd
 import "testing"
 
 func TestExplicitProfileBypassesDefaultKeyring(t *testing.T) {
-	previous := stateDirectoryOverride
-	t.Cleanup(func() { stateDirectoryOverride = previous })
-	profile := t.TempDir()
-	stateDirectoryOverride = profile
+	profile := sessionProfile{directory: t.TempDir(), explicit: true}
 	for _, interactive := range []bool{false, true} {
-		if _, ok := newKeychain(profile, interactive).(keychainPreflight); !ok {
+		keys, err := newKeychain(profile, interactive, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := keys.(keychainPreflight); !ok {
 			t.Fatalf("explicit profile used the default keyring route (interactive=%v)", interactive)
 		}
 	}

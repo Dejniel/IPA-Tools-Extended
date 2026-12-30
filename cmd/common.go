@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"github.com/majd/ipatool/v2/pkg/http"
 	"github.com/majd/ipatool/v2/pkg/keychain"
 	"github.com/majd/ipatool/v2/pkg/log"
-	"github.com/majd/ipatool/v2/pkg/util"
 	"github.com/majd/ipatool/v2/pkg/util/machine"
 	"github.com/majd/ipatool/v2/pkg/util/operatingsystem"
 	"github.com/rs/zerolog"
@@ -22,8 +22,14 @@ import (
 )
 
 var dependencies = Dependencies{}
-var keychainPassphrase string
-var stateDirectoryOverride string
+
+type commandConfig struct {
+	verbose            bool
+	nonInteractive     bool
+	format             OutputFormat
+	keychainPassphrase string
+	stateDirectory     string
+}
 
 type Dependencies struct {
 	Logger    log.Logger
@@ -63,27 +69,37 @@ func newCookieJar(stateDirectory string) (http.CookieJar, error) {
 	return jar, nil
 }
 
-func newDefaultKeychain(stateDirectory string, interactive bool) keychain.Keychain {
-	serviceName := keychainNamespace(stateDirectory)
-	ring := util.Must(openKeyring(keyring.Config{
+func newDefaultKeychain(profile sessionProfile, interactive bool, passphrase string) (keychain.Keychain, error) {
+	ring, err := openKeyring(defaultKeyringConfig(profile, interactive, passphrase))
+	if err != nil {
+		return nil, fmt.Errorf("open profile keyring: %w", err)
+	}
+	return keychain.New(keychain.Args{Keyring: ring, Label: profile.namespace()}), nil
+}
+
+func defaultKeyringConfig(profile sessionProfile, interactive bool, passphrase string) keyring.Config {
+	return keyring.Config{
 		AllowedBackends: []keyring.BackendType{
 			keyring.KeychainBackend,
 			keyring.SecretServiceBackend,
 			keyring.FileBackend,
 		},
-		ServiceName:              serviceName,
+		ServiceName:              profile.namespace(),
 		KeychainTrustApplication: true,
-		FileDir:                  stateDirectory,
+		FileDir:                  profile.directory,
 		FilePasswordFunc: func(s string) (string, error) {
-			if keychainPassphrase == "" && !interactive {
+			if passphrase == "" && !interactive {
 				return "", errors.New("keychain passphrase is required when not running in interactive mode; use the \"--keychain-passphrase\" flag")
 			}
 
-			if keychainPassphrase != "" {
-				return keychainPassphrase, nil
+			if passphrase != "" {
+				return passphrase, nil
 			}
 
-			path := strings.Split(s, " unlock ")[1]
+			_, path, ok := strings.Cut(s, " unlock ")
+			if !ok {
+				path = profile.directory
+			}
 			password, err := readPrompt(fmt.Sprintf("enter passphrase to unlock %s (this is separate from your Apple ID password): ", path), true)
 			if err != nil {
 				return "", fmt.Errorf("failed to read password: %w", err)
@@ -91,42 +107,41 @@ func newDefaultKeychain(stateDirectory string, interactive bool) keychain.Keycha
 
 			return password, nil
 		},
-	}))
-
-	return keychain.New(keychain.Args{
-		Keyring: ring,
-		Label:   serviceName,
-	})
+	}
 }
 
 // initWithCommand initializes the dependencies of the command.
-func initWithCommand(cmd *cobra.Command) error {
-	verbose := cmd.Flag("verbose").Value.String() == "true"
-	interactive, _ := cmd.Context().Value(interactiveKey).(bool)
-	format := util.Must(OutputFormatFromString(cmd.Flag("format").Value.String()))
-
-	dependencies.Logger = newLogger(format, verbose)
+func initWithCommand(cmd *cobra.Command, config commandConfig) error {
+	interactive := !config.nonInteractive && cmd.Name() != "mcp"
+	cmd.SetContext(context.WithValue(cmd.Context(), interactiveKey, interactive))
+	deps := Dependencies{Logger: newLogger(config.format, config.verbose)}
 	if cmd.Name() == "mcp" {
-		dependencies.Logger = log.NewLogger(log.Args{Verbose: verbose, Writer: zerolog.SyncWriter(os.Stderr)})
+		deps.Logger = log.NewLogger(log.Args{Verbose: config.verbose, Writer: zerolog.SyncWriter(os.Stderr)})
 	}
+	// Publish clients together; a failed init must not retain an earlier profile.
+	dependencies = Dependencies{Logger: deps.Logger}
 
-	dependencies.OS = operatingsystem.New()
-	dependencies.Machine = machine.New(machine.Args{OS: dependencies.OS})
-	stateDirectory, err := resolveStateDirectory(dependencies.OS, dependencies.Machine.HomeDirectory(), stateDirectoryOverride)
+	deps.OS = operatingsystem.New()
+	deps.Machine = machine.New(machine.Args{OS: deps.OS})
+	profile, err := resolveProfile(deps.OS, deps.Machine.HomeDirectory(), config.stateDirectory)
 	if err != nil {
 		return err
 	}
-	dependencies.CookieJar, err = newCookieJar(stateDirectory)
+	deps.CookieJar, err = newCookieJar(profile.directory)
 	if err != nil {
 		return err
 	}
-	dependencies.Keychain = newKeychain(stateDirectory, interactive)
-	dependencies.AppStore = appstore.NewAppStore(appstore.Args{
-		StateDirectory:  stateDirectory,
-		CookieJar:       dependencies.CookieJar,
-		OperatingSystem: dependencies.OS,
-		Keychain:        dependencies.Keychain,
-		Machine:         dependencies.Machine,
+	deps.Keychain, err = newKeychain(profile, interactive, config.keychainPassphrase)
+	if err != nil {
+		return err
+	}
+	deps.AppStore = appstore.NewAppStore(appstore.Args{
+		StateDirectory:  profile.directory,
+		CookieJar:       deps.CookieJar,
+		OperatingSystem: deps.OS,
+		Keychain:        deps.Keychain,
+		Machine:         deps.Machine,
 	})
+	dependencies = deps
 	return nil
 }

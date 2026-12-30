@@ -16,6 +16,18 @@ AuthKit `X-Apple-I-MD` proofs are not substituted for Store AMD headers.
 Anonymous AMD provisioning does not authenticate an Apple Account and does not
 produce an application's decryption material.
 
+## Integration Boundary
+
+CLI commands and MCP use one initializer. Command-local options select a
+resolved session profile, which supplies the cookie directory, keyring namespace
+and authentication-state directory. Linux's explicit-profile policy remains
+separate from ordinary platform backend selection; neither depends on global
+profile or passphrase flags. MCP disables prompting and sends diagnostics to
+stderr through that same initializer.
+
+Both ordinary and selectable-2FA login use the existing upstream Store login
+pipeline. The CLI's delivery menu is an adapter, not another login engine.
+
 ## Isolated Profiles
 
 ```sh
@@ -43,6 +55,8 @@ state-directory behavior remain unchanged.
 guarantee that a saved token is still accepted. This lets an orchestrator decide
 when to invoke the ordinary interactive `auth login` command. Credentials and
 AMD state remain persistent in the selected profile; status does not clear them.
+Use `auth info` with the same profile to display the selected account's name
+and Apple ID instead.
 
 With `--format json`, command failures include a machine-readable `code`:
 `session-missing`, `session-expired`, `auth-code-required`, `license-required`,
