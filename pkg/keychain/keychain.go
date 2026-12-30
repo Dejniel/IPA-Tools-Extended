@@ -18,8 +18,12 @@ type Args struct {
 }
 
 func New(args Args) Keychain {
-	return &keychain{
+	chain := &keychain{
 		keyring: args.Keyring,
 		label:   args.Label,
 	}
+	if checker, ok := args.Keyring.(preflightChecker); ok {
+		return &checkedKeychain{keychain: chain, checker: checker}
+	}
+	return chain
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -17,6 +16,11 @@ import (
 	"github.com/majd/ipatool/v2/pkg/keychain"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+)
+
+const (
+	secretCollectionLabelProp = "org.freedesktop.Secret.Collection.Label"
+	secretCollectionPathPref  = "/org/freedesktop/secrets/collection/"
 )
 
 type fakeSecretDaemon struct {
@@ -240,7 +244,7 @@ func (c *fakeSecretCollection) CreateItem(properties map[string]dbus.Variant, se
 	return itemPath, dbus.ObjectPath("/"), nil
 }
 
-func (i *fakeSecretItem) GetSecret(_ dbus.ObjectPath) (libsecret.Secret, *dbus.Error) {
+func (i *fakeSecretItem) GetSecret(session dbus.ObjectPath) (libsecret.Secret, *dbus.Error) {
 	i.daemon.mu.Lock()
 	defer i.daemon.mu.Unlock()
 
@@ -248,7 +252,9 @@ func (i *fakeSecretItem) GetSecret(_ dbus.ObjectPath) (libsecret.Secret, *dbus.E
 		return libsecret.Secret{}, dbus.MakeFailedError(errors.New("item is locked"))
 	}
 
-	return i.secret, nil
+	secret := i.secret
+	secret.Session = session
+	return secret, nil
 }
 
 func (i *fakeSecretItem) Delete() (dbus.ObjectPath, *dbus.Error) {
@@ -261,76 +267,6 @@ func (i *fakeSecretItem) Delete() (dbus.ObjectPath, *dbus.Error) {
 }
 
 var _ = Describe("Linux Secret Service keyring", func() {
-	Describe("collection matching", func() {
-		It("matches oo7-daemon lossy paths by exact and case-insensitive labels", func() {
-			paths := []dbus.ObjectPath{
-				"/org/freedesktop/secrets/collection/login",
-				"/org/freedesktop/secrets/collection/ipatool_auth_service",
-			}
-			labels := map[dbus.ObjectPath]string{
-				"/org/freedesktop/secrets/collection/login":                "Login",
-				"/org/freedesktop/secrets/collection/ipatool_auth_service": KeychainServiceName,
-			}
-
-			idx, found := matchSecretServiceCollection(KeychainServiceName, paths, func(p dbus.ObjectPath) (string, error) {
-				return labels[p], nil
-			})
-			Expect(found).To(BeTrue())
-			Expect(idx).To(Equal(1))
-
-			labels["/org/freedesktop/secrets/collection/ipatool_auth_service"] = "Ipatool-auth.service"
-
-			idx, found = matchSecretServiceCollection(KeychainServiceName, paths, func(p dbus.ObjectPath) (string, error) {
-				return labels[p], nil
-			})
-			Expect(found).To(BeTrue())
-			Expect(idx).To(Equal(1))
-		})
-
-		It("prefers exact label over case-insensitive label over GNOME hex-decoded path", func() {
-			gnomePath := dbus.ObjectPath("/org/freedesktop/secrets/collection/ipatool_2dauth_2eservice")
-			caseFoldPath := dbus.ObjectPath("/org/freedesktop/secrets/collection/c_fold")
-			exactPath := dbus.ObjectPath("/org/freedesktop/secrets/collection/c_exact")
-
-			labels := map[dbus.ObjectPath]string{
-				gnomePath:    "Renamed",
-				caseFoldPath: "Ipatool-auth.service",
-				exactPath:    KeychainServiceName,
-			}
-
-			idx, found := matchSecretServiceCollection(
-				KeychainServiceName,
-				[]dbus.ObjectPath{gnomePath, caseFoldPath, exactPath},
-				func(p dbus.ObjectPath) (string, error) { return labels[p], nil },
-			)
-			Expect(found).To(BeTrue())
-			Expect(idx).To(Equal(2))
-
-			idx, found = matchSecretServiceCollection(
-				KeychainServiceName,
-				[]dbus.ObjectPath{gnomePath, caseFoldPath},
-				func(p dbus.ObjectPath) (string, error) { return labels[p], nil },
-			)
-			Expect(found).To(BeTrue())
-			Expect(idx).To(Equal(1))
-
-			idx, found = matchSecretServiceCollection(
-				KeychainServiceName,
-				[]dbus.ObjectPath{gnomePath},
-				func(dbus.ObjectPath) (string, error) { return "", errors.New("label unavailable") },
-			)
-			Expect(found).To(BeTrue())
-			Expect(idx).To(Equal(0))
-
-			_, found = matchSecretServiceCollection(
-				KeychainServiceName,
-				[]dbus.ObjectPath{"/org/freedesktop/secrets/collection/login"},
-				func(dbus.ObjectPath) (string, error) { return "Login", nil },
-			)
-			Expect(found).To(BeFalse())
-		})
-	})
-
 	Describe("backend selection and fallback", func() {
 		It("falls back to FileBackend when Secret Service is unavailable", func() {
 			cfg := keyring.Config{
@@ -354,6 +290,8 @@ var _ = Describe("Linux Secret Service keyring", func() {
 			item, err := ring.Get("account")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(item.Data).To(Equal([]byte("file-fallback")))
+			_, hasPreflight := keychain.New(keychain.Args{Keyring: ring, Label: KeychainServiceName}).(interface{ Preflight() error })
+			Expect(hasPreflight).To(BeFalse())
 		})
 
 		It("resolves collection names consistently with keyring config", func() {
@@ -370,14 +308,6 @@ var _ = Describe("Linux Secret Service keyring", func() {
 
 	Describe("oo7-daemon D-Bus integration", func() {
 		It("persists, reads across sessions, survives reboot capitalization and locking, and removes items", func() {
-			if os.Getenv("DBUS_SESSION_BUS_ADDRESS") != "" {
-				Skip("host DBUS_SESSION_BUS_ADDRESS is set; skipping isolated session bus test")
-			}
-
-			if conn, err := dbus.SessionBus(); err == nil && conn.Connected() {
-				Skip("shared D-Bus session bus is already connected")
-			}
-
 			addr, daemon := startFakeSecretDaemon()
 			GinkgoT().Setenv("DBUS_SESSION_BUS_ADDRESS", addr)
 
@@ -386,10 +316,24 @@ var _ = Describe("Linux Secret Service keyring", func() {
 				ServiceName:     KeychainServiceName,
 			}
 
+			collectionPath, _, busErr := daemon.CreateCollection(map[string]dbus.Variant{
+				secretCollectionLabelProp: dbus.MakeVariant(KeychainServiceName),
+			}, "")
+			Expect(busErr).To(BeNil())
+			_, _, busErr = daemon.byPath[collectionPath].CreateItem(map[string]dbus.Variant{
+				"org.freedesktop.Secret.Item.Attributes": dbus.MakeVariant(map[string]string{"profile": "account"}),
+			}, libsecret.Secret{Session: "/", Value: []byte(`{"Key":"account","Data":"c3ludGhldGlj","Label":"ipatool-auth.service"}`), ContentType: "application/json"}, true)
+			Expect(busErr).To(BeNil())
+
 			ring1, err := openKeyring(cfg)
 			Expect(err).NotTo(HaveOccurred())
 
 			kc1 := keychain.New(keychain.Args{Keyring: ring1, Label: KeychainServiceName})
+			_, hasPreflight := kc1.(interface{ Preflight() error })
+			Expect(hasPreflight).To(BeFalse())
+			previous, err := kc1.Get("account")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(previous)).To(Equal("synthetic"))
 			Expect(kc1.Set("account", []byte(`{"email":"fedora@example.com"}`))).To(Succeed())
 
 			colPaths := daemon.collectionPaths()
