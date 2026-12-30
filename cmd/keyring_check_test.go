@@ -33,7 +33,7 @@ func TestKeyringFailureStopsBeforeCredentialsAndApple(t *testing.T) {
 	cmd := loginCmd()
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
 	cmd.SetContext(context.WithValue(context.Background(), interactiveKey, false))
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); err == nil || !errors.Is(err, k.err) {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestKeyringCheckNeverLogsIn(t *testing.T) {
 	store := &fakeLoginAppStore{}
 	dependencies = Dependencies{Keychain: k, AppStore: store, Logger: log.NewLogger(log.Args{})}
 	cmd := keyringCheckCmd()
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}

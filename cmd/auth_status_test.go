@@ -25,6 +25,7 @@ func TestAuthStatusDoesNotDiscloseAccountOrLogIn(t *testing.T) {
 			dependencies = Dependencies{AppStore: store, Logger: log.NewLogger(log.Args{Writer: &output})}
 			cmd := statusCmd()
 			cmd.SetContext(context.Background())
+			cmd.SetArgs([]string{})
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
 			}
