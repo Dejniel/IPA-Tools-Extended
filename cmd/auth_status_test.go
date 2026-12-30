@@ -58,6 +58,25 @@ func TestNoReauthReturnsExpiryWithoutLogin(t *testing.T) {
 	}
 }
 
+func TestNoReauthStopsOnPurchaseExpiry(t *testing.T) {
+	previous := dependencies
+	t.Cleanup(func() { dependencies = previous })
+	store := &fakeDownloadAppStore{
+		downloadErrors: []error{appstore.ErrLicenseRequired},
+		purchaseErrors: []error{appstore.ErrPasswordTokenExpired},
+	}
+	dependencies.Logger = log.NewLogger(log.Args{})
+	cmd := downloadCmdWithAppStore(func() appstore.AppStore { return store })
+	cmd.SetContext(context.WithValue(context.Background(), interactiveKey, false))
+	cmd.SetArgs([]string{"--app-id", "42", "--purchase", "--no-reauth"})
+	if err := cmd.Execute(); !errors.Is(err, appstore.ErrPasswordTokenExpired) {
+		t.Fatal("purchase expiry was not returned")
+	}
+	if len(store.loginInputs) != 0 || len(store.downloadInputs) != 1 || len(store.purchaseInputs) != 1 {
+		t.Fatal("purchase expiry retried authentication, purchase or download")
+	}
+}
+
 func TestCommandErrorCodesUnwrapTypedFailures(t *testing.T) {
 	for _, test := range []struct {
 		err  error

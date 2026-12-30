@@ -258,6 +258,25 @@ var _ = Describe("Login command", func() {
 			Expect(cmd.Execute()).To(MatchError("failed to read auth code: failed to read input: EOF"))
 			Expect(store.loginCalls).To(Equal(1))
 		})
+
+		DescribeTable("does not restart authentication after selected delivery fails", func(failure error) {
+			stderr := setupPromptStreams("2\n")
+			store.loginErrors = []error{appstore.ErrAuthCodeRequired, failure}
+			cmd := loginCmd()
+			cmd.SetContext(context.WithValue(context.Background(), interactiveKey, true))
+			cmd.SetArgs([]string{"--email", "user@example.com", "--password", "secret"})
+			Expect(cmd.Execute()).To(MatchError(failure))
+			Expect(store.loginCalls).To(Equal(2))
+			Expect(store.input.TwoFactor).NotTo(BeNil())
+			Expect(store.input.AuthCode).To(BeEmpty())
+			prompt, err := os.ReadFile(stderr.Name())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.Count(string(prompt), "Apple requires two-factor authentication:")).To(Equal(1))
+			Expect(string(prompt)).NotTo(ContainSubstring("enter 2FA code:"))
+		},
+			Entry("cancelled delivery", errors.New("delivery cancelled")),
+			Entry("invalid verification code", appstore.ErrInvalidAuthCode),
+		)
 	})
 	DescribeTable("handles the explicit 2FA menu", func(input string, interactive, delivery bool, expectedCode string) {
 		store.loginErrors = []error{appstore.ErrAuthCodeRequired}
