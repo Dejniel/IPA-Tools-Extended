@@ -176,17 +176,20 @@ func storeProvisioningRequest(ctx context.Context, client *http.Client, endpoint
 	request.Header.Set("Content-Type", "application/x-apple-plist")
 	response, err := client.Do(request)
 	if isUnknownAuthority(err) {
-		if err := installAppleRoot(ctx, client); err != nil {
-			return nil, err
+		installed, rootErr := installAppleRoot(client)
+		if rootErr != nil {
+			return nil, rootErr
 		}
-		retry := request.Clone(ctx)
-		if request.GetBody != nil {
-			retry.Body, err = request.GetBody()
-			if err != nil {
-				return nil, errors.New("recreate Store provisioning request body")
+		if installed {
+			retry := request.Clone(ctx)
+			if request.GetBody != nil {
+				retry.Body, err = request.GetBody()
+				if err != nil {
+					return nil, errors.New("recreate Store provisioning request body")
+				}
 			}
+			response, err = client.Do(retry)
 		}
-		response, err = client.Do(retry)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("send Store provisioning request: %w", err)

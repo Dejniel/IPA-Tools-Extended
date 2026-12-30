@@ -99,9 +99,13 @@ var _ = Describe("Account storefront recovery", func() {
 			Headers: map[string]string{HTTPHeaderRequestStoreFront: "143441-1,34", HTTPHeaderPod: "45"},
 			Data:    loginResult{PasswordToken: "new-token", DirectoryServicesID: account.DirectoryServicesID},
 		}, nil)
-		refreshed := &appstore{keychain: chain, loginClient: loginClient, purchaseClient: client, machine: store.machine}
-		acc, err := refreshed.login(account.Email, account.Password, "", "000102030405", testAuthEndpoint, &stubActionSigner{})
+		bagClient := http.NewMockClient[bagResult](gomock.NewController(GinkgoT()))
+		bagClient.EXPECT().Send(gomock.Any()).Return(http.Result[bagResult]{StatusCode: 200, Data: validBagResult()}, nil)
+		refreshed := &appstore{keychain: chain, loginClient: loginClient, purchaseClient: client, machine: store.machine,
+			bagClient: bagClient, actionSignerFactory: func(SAPConfig, []byte) (ActionSigner, error) { return &stubActionSigner{}, nil }}
+		output, err := refreshed.Login(LoginInput{Email: account.Email, Password: account.Password})
 		Expect(err).NotTo(HaveOccurred())
+		acc := output.Account
 		Expect(acc.StoreFront).To(Equal("143462-1,34"))
 		Expect(acc.PasswordToken).To(Equal("new-token"))
 		Expect(acc.Pod).To(Equal("45"))

@@ -129,7 +129,7 @@ func (t *appstore) Enroll(input EnrollmentInput) (out EnrollmentOutput, returnEr
 		return out, errors.New("native enrollment generated an empty KBSync")
 	}
 	progress("authorizing app download")
-	response, err := t.sendEntDownloadRequest(ctx, endpoint, input.Account, input.App, guid, input.ExternalVersionID, hardware, base64.StdEncoding.EncodeToString(blob))
+	response, err := t.sendEntDownloadRequest(ctx, endpoint, input.Account, input.App, guid, input.ExternalVersionID, hardware, base64.StdEncoding.EncodeToString(blob), nil)
 	defer clear(response.Data.Keybag)
 	if ctx.Err() != nil {
 		return out, ctx.Err()
