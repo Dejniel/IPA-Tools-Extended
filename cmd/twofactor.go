@@ -11,6 +11,27 @@ import (
 	"github.com/majd/ipatool/v2/pkg/appstore"
 )
 
+func chooseTwoFactorPrompts(authCodeProvided bool) (*appstore.TwoFactorPrompts, error) {
+	if authCodeProvided {
+		return nil, nil
+	}
+
+	choice, err := selectNumber(os.Stdin, os.Stderr, "Apple requires two-factor authentication:", []string{
+		"Enter the code Apple already sent",
+		"Choose a different number or SMS / phone call (GrandSlam)",
+	})
+	if err != nil {
+		return nil, err
+	}
+	if choice == 0 {
+		return nil, nil
+	}
+
+	prompts := deliveryPrompts()
+	dependencies.Logger.Log().Msg("preparing selectable 2FA; existing App Store session is retained until login succeeds")
+	return prompts, nil
+}
+
 func selectNumber(input io.Reader, output io.Writer, title string, labels []string) (int, error) {
 	if _, err := fmt.Fprintln(output, title); err != nil {
 		return -1, err

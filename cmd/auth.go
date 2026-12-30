@@ -3,7 +3,6 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/majd/ipatool/v2/pkg/appstore"
 	"github.com/spf13/cobra"
@@ -111,17 +110,12 @@ func loginCmd() *cobra.Command {
 				}
 
 				if errors.Is(err, appstore.ErrAuthCodeRequired) && !authCodeRequested {
-					choice, choiceErr := selectNumber(os.Stdin, os.Stderr, "Apple requires two-factor authentication:", []string{
-						"Enter the code Apple already sent",
-						"Choose a different number or SMS / phone call (GrandSlam)",
-					})
-					if choiceErr != nil {
-						return choiceErr
+					prompts, err = chooseTwoFactorPrompts(authCode != "")
+					if err != nil {
+						return err
 					}
 					authCodeRequested = true
-					if choice == 1 {
-						prompts = deliveryPrompts()
-						dependencies.Logger.Log().Msg("preparing selectable 2FA; existing App Store session is retained until login succeeds")
+					if prompts != nil {
 						continue
 					}
 				}

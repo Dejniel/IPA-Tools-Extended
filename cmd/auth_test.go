@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,7 +171,7 @@ var _ = Describe("Login command", func() {
 		})
 
 		It("re-prompts interactively when a supplied --auth-code is invalid", func() {
-			stderr := setupPromptStreams("222222\n333333\n")
+			stderr := setupPromptStreams("222222\n333333\nlater input\n")
 			store.loginErrors = []error{
 				appstore.ErrInvalidAuthCode,
 				appstore.ErrInvalidAuthCode,
@@ -194,6 +195,56 @@ var _ = Describe("Login command", func() {
 			prompt, err := os.ReadFile(stderr.Name())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(prompt)).To(Equal("invalid 2FA code, please try again: invalid 2FA code, please try again: "))
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("later input\n"))
+		})
+
+		DescribeTable("does not ask for delivery when a code is supplied", func(interactive bool) {
+			stderr := setupPromptStreams("2\nlater input\n")
+			cmd := loginCmd()
+			cmd.SetContext(context.WithValue(context.Background(), interactiveKey, interactive))
+			cmd.SetArgs([]string{"--email", "user@example.test", "--password", "secret", "--auth-code", "123456"})
+
+			Expect(cmd.Execute()).To(Succeed())
+			Expect(store.loginCalls).To(Equal(1))
+			Expect(store.input).To(Equal(appstore.LoginInput{Email: "user@example.test", Password: "secret", AuthCode: "123456"}))
+			prompt, err := os.ReadFile(stderr.Name())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(prompt)).To(BeEmpty())
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("2\nlater input\n"))
+		},
+			Entry("interactive", true),
+			Entry("non-interactive", false),
+		)
+
+		It("retries a supplied code after a challenge without asking for delivery", func() {
+			stderr := setupPromptStreams("222222\n333333\nlater input\n")
+			store.loginErrors = []error{
+				appstore.ErrAuthCodeRequired,
+				appstore.ErrInvalidCredentials,
+				nil,
+			}
+			cmd := loginCmd()
+			cmd.SetContext(context.WithValue(context.Background(), interactiveKey, true))
+			cmd.SetArgs([]string{"--email", "user@example.test", "--password", "secret", "--auth-code", "111111"})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+
+			Expect(cmd.Execute()).To(Succeed())
+			Expect(store.loginCalls).To(Equal(3))
+			Expect(store.inputs).To(Equal([]appstore.LoginInput{
+				{Email: "user@example.test", Password: "secret", AuthCode: "111111"},
+				{Email: "user@example.test", Password: "secret", AuthCode: "222222"},
+				{Email: "user@example.test", Password: "secret", AuthCode: "333333"},
+			}))
+			prompt, err := os.ReadFile(stderr.Name())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(prompt)).To(Equal("enter 2FA code: invalid 2FA code, please try again: "))
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("later input\n"))
 		})
 
 		DescribeTable("does not re-prompt for a 2FA code on invalid credentials before a challenge", func(args []string) {
@@ -233,6 +284,7 @@ var _ = Describe("Login command", func() {
 		})
 
 		It("returns a challenge error in non-interactive mode", func() {
+			stderr := setupPromptStreams("2\nlater input\n")
 			store.loginErrors = []error{appstore.ErrAuthCodeRequired}
 
 			cmd := loginCmd()
@@ -243,6 +295,13 @@ var _ = Describe("Login command", func() {
 
 			Expect(cmd.Execute()).To(MatchError(appstore.ErrAuthCodeRequired))
 			Expect(store.loginCalls).To(Equal(1))
+			Expect(store.input.TwoFactor).To(BeNil())
+			prompt, err := os.ReadFile(stderr.Name())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(prompt)).To(BeEmpty())
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("2\nlater input\n"))
 		})
 
 		It("reports read errors during 2FA re-prompting", func() {
@@ -259,9 +318,80 @@ var _ = Describe("Login command", func() {
 			Expect(store.loginCalls).To(Equal(1))
 		})
 
+		DescribeTable("dispatches selectable 2FA callbacks without consuming later input", func(selection string, expectedIndex int) {
+			stderr := setupPromptStreams("2\n" + selection + "\n123456\nlater input\n")
+			store.loginFunc = func(input appstore.LoginInput) (appstore.LoginOutput, error) {
+				if store.loginCalls == 1 {
+					Expect(input).To(Equal(appstore.LoginInput{Email: "user@example.test", Password: "secret"}))
+					return appstore.LoginOutput{}, appstore.ErrAuthCodeRequired
+				}
+				Expect(store.loginCalls).To(Equal(2))
+				Expect(input.Email).To(Equal("user@example.test"))
+				Expect(input.Password).To(Equal("secret"))
+				Expect(input.AuthCode).To(BeEmpty())
+				Expect(input.TwoFactor).NotTo(BeNil())
+				index, err := input.TwoFactor.Select([]appstore.TwoFactorMethod{
+					{Label: "SMS ***12"}, {Label: "Phone call ***34"},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(index).To(Equal(expectedIndex))
+				code, err := input.TwoFactor.Code()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(code).To(Equal("123456"))
+				return appstore.LoginOutput{}, nil
+			}
+
+			cmd := loginCmd()
+			cmd.SetContext(context.WithValue(context.Background(), interactiveKey, true))
+			cmd.SetArgs([]string{"--email", "user@example.test", "--password", "secret"})
+
+			Expect(cmd.Execute()).To(Succeed())
+			Expect(store.loginCalls).To(Equal(2))
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("later input\n"))
+			prompt, err := os.ReadFile(stderr.Name())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(prompt)).To(ContainSubstring("1. SMS ***12\n  2. Phone call ***34\n"))
+			Expect(string(prompt)).To(HaveSuffix("enter 2FA code for the selected destination: "))
+			Expect(strings.Count(string(prompt), "Apple requires two-factor authentication:")).To(Equal(1))
+		},
+			Entry("SMS", "1", 0),
+			Entry("phone call", "2", 1),
+		)
+
+		It("does not restart login when the delivery choice is cancelled", func() {
+			stderr := setupPromptStreams("q\nlater input\n")
+			store.loginErrors = []error{appstore.ErrAuthCodeRequired}
+			cmd := loginCmd()
+			cmd.SetContext(context.WithValue(context.Background(), interactiveKey, true))
+			cmd.SetArgs([]string{"--email", "user@example.test", "--password", "secret"})
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+
+			Expect(cmd.Execute()).To(MatchError("2FA selection cancelled"))
+			Expect(store.loginCalls).To(Equal(1))
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("later input\n"))
+			prompt, err := os.ReadFile(stderr.Name())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(prompt)).NotTo(ContainSubstring("Choose Apple 2FA delivery:"))
+			Expect(string(prompt)).NotTo(ContainSubstring("enter 2FA code"))
+		})
+
 		DescribeTable("does not restart authentication after selected delivery fails", func(failure error) {
-			stderr := setupPromptStreams("2\n")
-			store.loginErrors = []error{appstore.ErrAuthCodeRequired, failure}
+			stderr := setupPromptStreams("2\n1\nlater input\n")
+			store.loginFunc = func(input appstore.LoginInput) (appstore.LoginOutput, error) {
+				if store.loginCalls == 1 {
+					return appstore.LoginOutput{}, appstore.ErrAuthCodeRequired
+				}
+				Expect(store.loginCalls).To(Equal(2))
+				Expect(input.TwoFactor).NotTo(BeNil())
+				index, err := input.TwoFactor.Select([]appstore.TwoFactorMethod{{Label: "SMS ***12"}})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(index).To(BeZero())
+				return appstore.LoginOutput{}, failure
+			}
 			cmd := loginCmd()
 			cmd.SetContext(context.WithValue(context.Background(), interactiveKey, true))
 			cmd.SetArgs([]string{"--email", "user@example.com", "--password", "secret"})
@@ -269,6 +399,9 @@ var _ = Describe("Login command", func() {
 			Expect(store.loginCalls).To(Equal(2))
 			Expect(store.input.TwoFactor).NotTo(BeNil())
 			Expect(store.input.AuthCode).To(BeEmpty())
+			rest, err := io.ReadAll(os.Stdin)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(rest)).To(Equal("later input\n"))
 			prompt, err := os.ReadFile(stderr.Name())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.Count(string(prompt), "Apple requires two-factor authentication:")).To(Equal(1))
@@ -319,12 +452,16 @@ type fakeLoginAppStore struct {
 	inputs      []appstore.LoginInput
 	loginCalls  int
 	loginErrors []error
+	loginFunc   func(appstore.LoginInput) (appstore.LoginOutput, error)
 }
 
 func (f *fakeLoginAppStore) Login(input appstore.LoginInput) (appstore.LoginOutput, error) {
 	f.input = input
 	f.inputs = append(f.inputs, input)
 	f.loginCalls++
+	if f.loginFunc != nil {
+		return f.loginFunc(input)
+	}
 	if f.loginCalls <= len(f.loginErrors) {
 		return appstore.LoginOutput{}, f.loginErrors[f.loginCalls-1]
 	}
