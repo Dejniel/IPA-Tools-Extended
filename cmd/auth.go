@@ -65,7 +65,7 @@ func loginCmd() *cobra.Command {
 
 			dependencies.Logger.Log().Msg("preparing authentication; the first login may take a few minutes")
 
-			authCodeRequested := authCode != ""
+			authCodeRequested := false
 			authCodeAttempts := 0
 			var prompts *appstore.TwoFactorPrompts
 

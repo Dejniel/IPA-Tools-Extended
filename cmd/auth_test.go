@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/majd/ipatool/v2/pkg/appstore"
 	"github.com/majd/ipatool/v2/pkg/log"
@@ -114,7 +115,7 @@ var _ = Describe("Login command", func() {
 		}
 
 		It("allows three 2FA code attempts interactively after a challenge", func() {
-			stderr := setupPromptStreams("111111\n222222\n333333\n")
+			stderr := setupPromptStreams("1\n111111\n222222\n333333\n")
 			store.loginErrors = []error{
 				appstore.ErrAuthCodeRequired,
 				appstore.ErrInvalidAuthCode,
@@ -139,11 +140,12 @@ var _ = Describe("Login command", func() {
 
 			prompt, err := os.ReadFile(stderr.Name())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(string(prompt)).To(Equal("enter 2FA code: invalid 2FA code, please try again: invalid 2FA code, please try again: "))
+			Expect(string(prompt)).To(HaveSuffix("enter 2FA code: invalid 2FA code, please try again: invalid 2FA code, please try again: "))
+			Expect(strings.Count(string(prompt), "Apple requires two-factor authentication:")).To(Equal(1))
 		})
 
 		It("stops after three failed 2FA code entries", func() {
-			stderr := setupPromptStreams("111111\n222222\n333333\n444444\n")
+			stderr := setupPromptStreams("1\n111111\n222222\n333333\n444444\n")
 			store.loginErrors = []error{
 				appstore.ErrAuthCodeRequired,
 				appstore.ErrInvalidAuthCode,
@@ -163,7 +165,8 @@ var _ = Describe("Login command", func() {
 
 			prompt, readErr := os.ReadFile(stderr.Name())
 			Expect(readErr).NotTo(HaveOccurred())
-			Expect(string(prompt)).To(Equal("enter 2FA code: invalid 2FA code, please try again: invalid 2FA code, please try again: "))
+			Expect(string(prompt)).To(HaveSuffix("enter 2FA code: invalid 2FA code, please try again: invalid 2FA code, please try again: "))
+			Expect(strings.Count(string(prompt), "Apple requires two-factor authentication:")).To(Equal(1))
 		})
 
 		It("re-prompts interactively when a supplied --auth-code is invalid", func() {
@@ -229,7 +232,7 @@ var _ = Describe("Login command", func() {
 			Expect(store.loginCalls).To(Equal(1))
 		})
 
-		It("exits without error in non-interactive mode when a 2FA code is requested", func() {
+		It("returns a challenge error in non-interactive mode", func() {
 			store.loginErrors = []error{appstore.ErrAuthCodeRequired}
 
 			cmd := loginCmd()
@@ -238,12 +241,12 @@ var _ = Describe("Login command", func() {
 			cmd.SilenceErrors = true
 			cmd.SilenceUsage = true
 
-			Expect(cmd.Execute()).To(Succeed())
+			Expect(cmd.Execute()).To(MatchError(appstore.ErrAuthCodeRequired))
 			Expect(store.loginCalls).To(Equal(1))
 		})
 
 		It("reports read errors during 2FA re-prompting", func() {
-			setupPromptStreams("")
+			setupPromptStreams("1\n")
 			store.loginErrors = []error{appstore.ErrAuthCodeRequired}
 
 			cmd := loginCmd()
@@ -302,14 +305,9 @@ type fakeLoginAppStore struct {
 func (f *fakeLoginAppStore) Login(input appstore.LoginInput) (appstore.LoginOutput, error) {
 	f.input = input
 	f.inputs = append(f.inputs, input)
-	call := f.loginCalls
 	f.loginCalls++
 	if f.loginCalls <= len(f.loginErrors) {
 		return appstore.LoginOutput{}, f.loginErrors[f.loginCalls-1]
-	}
-
-	if call < len(f.loginErrors) && f.loginErrors[call] != nil {
-		return appstore.LoginOutput{}, f.loginErrors[call]
 	}
 
 	return appstore.LoginOutput{}, nil
