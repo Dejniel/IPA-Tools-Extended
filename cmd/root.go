@@ -19,7 +19,7 @@ func rootCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:           "ipatool",
-		Short:         "A cli tool for interacting with Apple's ipa files",
+		Short:         "IPA Tools Extended: App Store downloads and automation",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Version:       version,
